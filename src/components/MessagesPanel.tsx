@@ -104,33 +104,28 @@ export function MessagesPanel({ event, risk, language }: MessagesPanelProps) {
     const scriptText = pack.voiceScript[lang];
 
     try {
-      const response = await fetch("/api/tts", {
+      const elevenModel = localStorage.getItem("mazhaimate_elevenlabs_model") ?? "eleven_flash_v2_5";
+      const elevenResponse = await fetch("/api/elevenlabs/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: scriptText, language: lang }),
+        body: JSON.stringify({ modelId: elevenModel, text: scriptText, language: lang }),
       });
-
-      const data = (await response.json()) as {
-        audioBase64?: string;
-        mimeType?: string;
-        error?: string;
-      };
-
-      if (!response.ok || !data.audioBase64) {
-        throw new Error(data.error || "Voice service unavailable.");
+      if (elevenResponse.ok) {
+        const blob = await elevenResponse.blob();
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        audioRef.current = audio;
+        setPlayingLang(lang);
+        audio.onended = () => {
+          setPlayingLang(null);
+          URL.revokeObjectURL(url);
+        };
+        await audio.play();
+        setVoiceNote("Playing via ElevenLabs.");
+        return;
       }
-
-      const audio = new Audio(
-        `data:${data.mimeType || "audio/wav"};base64,${data.audioBase64}`
-      );
-      audioRef.current = audio;
-      setPlayingLang(lang);
-      audio.onended = () => setPlayingLang(null);
-      audio.onerror = () => {
-        setPlayingLang(null);
-        setVoiceNote("Could not play generated audio clip.");
-      };
-      await audio.play();
+      const elevenError = await elevenResponse.json() as { error?: string };
+      setVoiceNote(elevenError.error || "ElevenLabs unavailable; trying configured fallback.");
     } catch (err) {
       const message = err instanceof Error ? err.message : "Server TTS unavailable.";
       if (typeof window !== "undefined" && "speechSynthesis" in window) {

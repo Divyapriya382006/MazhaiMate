@@ -7,57 +7,104 @@ import type {
   RiskAssessment,
   RiskLevel,
 } from "../types";
+import { MAZHAIMATE_CONFIG } from "../config/defaults";
 
-export const PRESET_LOCATIONS: EventLocation[] = [
-  {
-    name: "Chennai",
-    admin1: "Tamil Nadu",
-    country: "India",
-    latitude: 13.0827,
-    longitude: 80.2707,
-    timezone: "Asia/Kolkata",
-  },
-  {
-    name: "Madurai",
-    admin1: "Tamil Nadu",
-    country: "India",
-    latitude: 9.9252,
-    longitude: 78.1198,
-    timezone: "Asia/Kolkata",
-  },
-  {
-    name: "Coimbatore",
-    admin1: "Tamil Nadu",
-    country: "India",
-    latitude: 11.0168,
-    longitude: 76.9558,
-    timezone: "Asia/Kolkata",
-  },
-  {
-    name: "Puducherry",
-    admin1: "Puducherry",
-    country: "India",
-    latitude: 11.9416,
-    longitude: 79.8083,
-    timezone: "Asia/Kolkata",
-  },
-  {
-    name: "Bengaluru",
-    admin1: "Karnataka",
-    country: "India",
-    latitude: 12.9716,
-    longitude: 77.5946,
-    timezone: "Asia/Kolkata",
-  },
-  {
-    name: "Kochi",
-    admin1: "Kerala",
-    country: "India",
-    latitude: 9.9312,
-    longitude: 76.2673,
-    timezone: "Asia/Kolkata",
-  },
-];
+export interface EnsembleResult {
+  used: boolean;
+  probability: number;
+  hourly: number[];
+  ruinProbability: number;
+  wettestHour: string | null;
+  expectedMm: number;
+  sessionPruin: Array<{ name: string; probability: number }>;
+  fetchedAt: string;
+  sourceNote: string;
+}
+
+export async function fetchEnsembleProbability(
+  event: PlannedEvent,
+  rainTolerance: "light" | "moderate" | "heavy"
+): Promise<EnsembleResult> {
+  const fetchedAt = new Date().toISOString();
+  const threshold = MAZHAIMATE_CONFIG.rainThresholdsMmPerHour[rainTolerance];
+  const params = new URLSearchParams({
+    latitude: event.location.latitude.toFixed(4),
+    longitude: event.location.longitude.toFixed(4),
+    hourly: "precipitation",
+    models: MAZHAIMATE_CONFIG.ensembleModel,
+    forecast_days: "16",
+    timezone: event.location.timezone || "Asia/Kolkata",
+  });
+  try {
+    const response = await fetch(`${MAZHAIMATE_CONFIG.ensembleUrl}?${params}`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json() as { hourly?: Record<string, unknown[]> };
+    const time = (data.hourly?.time as string[] | undefined) ?? [];
+    const memberKeys = Object.keys(data.hourly ?? {}).filter((key) => /^precipitation_member\d+/i.test(key));
+    if (!time.length || !memberKeys.length) throw new Error("No ensemble member series returned");
+    const start = parseLocalDateTimeMs(event.startDate);
+    const end = parseLocalDateTimeMs(event.endDate);
+    const probabilities: number[] = [];
+    const hourlyTimes: string[] = [];
+    const hourlyMemberValues: Array<number[]> = [];
+    time.forEach((timeString, hourIndex) => {
+      const timestamp = parseLocalDateTimeMs(timeString);
+      if (timestamp < start - MAZHAIMATE_CONFIG.setupBufferHours * 3600_000 || timestamp > end + MAZHAIMATE_CONFIG.setupBufferHours * 3600_000) return;
+      const harmfulMembers = memberKeys.filter((key) => Number((data.hourly?.[key] as number[])[hourIndex] ?? 0) >= threshold).length;
+      probabilities.push(memberKeys.length ? harmfulMembers / memberKeys.length : 0);
+      hourlyTimes.push(timeString);
+      hourlyMemberValues.push(memberKeys.map((key) => Number((data.hourly?.[key] as number[])[hourIndex] ?? 0)));
+    });
+    const memberRuins = memberKeys.map((_, memberIndex) => {
+      const values = hourlyMemberValues.map((hour) => hour[memberIndex] ?? 0);
+      return values.some((value) => value >= threshold);
+    });
+    const ruinProbability = memberKeys.length ? memberRuins.filter(Boolean).length / memberKeys.length : 0;
+    const sessionPruin = (event.sessions ?? []).map((session) => {
+      const from = parseLocalDateTimeMs(session.from) - session.setupBufferMinutes * 60000;
+      const to = parseLocalDateTimeMs(session.to) + session.packUpBufferMinutes * 60000;
+      const memberRuined = memberKeys.map((_, memberIndex) => {
+        return time.some((timeString, hourIndex) => {
+          const timestamp = parseLocalDateTimeMs(timeString);
+          return timestamp >= from && timestamp <= to &&
+            Number((data.hourly?.[memberKeys[memberIndex]] as number[])[hourIndex] ?? 0) >= threshold;
+        });
+      });
+      return { name: session.name, probability: memberKeys.length ? memberRuined.filter(Boolean).length / memberKeys.length : 0 };
+    });
+    const wettestIndex = hourlyMemberValues.length
+      ? hourlyMemberValues
+          .map((hour, index) => ({ index, value: hour.reduce((sum, value) => sum + value, 0) / hour.length }))
+          .sort((a, b) => b.value - a.value)[0].index
+      : -1;
+    const expectedMm = hourlyMemberValues.length
+      ? hourlyMemberValues.reduce((sum, hour) => sum + hour.reduce((total, value) => total + value, 0) / hour.length, 0)
+      : 0;
+    return {
+      used: true,
+      probability: Math.round(ruinProbability * 100),
+      hourly: probabilities,
+      ruinProbability,
+      wettestHour: wettestIndex >= 0 ? hourlyTimes[wettestIndex] : null,
+      expectedMm: Number(expectedMm.toFixed(1)),
+      sessionPruin,
+      fetchedAt,
+      sourceNote: `Open-Meteo ensemble ${MAZHAIMATE_CONFIG.ensembleModel}`,
+    };
+  } catch (error) {
+    return {
+      used: false,
+      probability: 0,
+      hourly: [],
+      ruinProbability: 0,
+      wettestHour: null,
+      expectedMm: 0,
+      sessionPruin: [],
+      fetchedAt,
+      sourceNote: `Ensemble unavailable (${error instanceof Error ? error.message : "request failed"}); fallback to deterministic precipitation probability`,
+    };
+  }
+}
 
 export function decodeWeatherCode(code: number): { en: string; ta: string } {
   if (code === 0) return { en: "Clear sky", ta: "தெளிவான வானம்" };
@@ -80,7 +127,7 @@ export function decodeWeatherCode(code: number): { en: string; ta: string } {
 
 export async function searchLocations(query: string): Promise<EventLocation[]> {
   const trimmed = query.trim();
-  if (trimmed.length < 2) return PRESET_LOCATIONS;
+  if (trimmed.length < 2) return [];
 
   const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(
     trimmed
@@ -128,54 +175,6 @@ export function toLocalInputValue(date: Date): string {
   )}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-export function createDefaultEvents(): PlannedEvent[] {
-  const now = new Date();
-  const inTwoDays = new Date(now);
-  inTwoDays.setDate(now.getDate() + 2);
-  inTwoDays.setHours(17, 0, 0, 0);
-
-  const inTwoDaysEnd = new Date(inTwoDays);
-  inTwoDaysEnd.setHours(22, 0, 0, 0);
-
-  const inFourDays = new Date(now);
-  inFourDays.setDate(now.getDate() + 4);
-  inFourDays.setHours(7, 0, 0, 0);
-
-  const inFourDaysEnd = new Date(inFourDays);
-  inFourDaysEnd.setHours(12, 0, 0, 0);
-
-  return [
-    {
-      id: "evt-reception",
-      title: "Mylapore Courtyard Reception",
-      category: "Wedding Reception",
-      location: PRESET_LOCATIONS[0],
-      startDate: toLocalInputValue(inTwoDays),
-      endDate: toLocalInputValue(inTwoDaysEnd),
-      guestCount: 320,
-      preventiveCost: 45000,
-      potentialLoss: 180000,
-      decisionLeadHours: 24,
-      backupPlan: "Reserve waterproof shamiana and shift stage under portico",
-      notes: "Outdoor floral mandap, acoustic PA system, buffet along south lawn.",
-    },
-    {
-      id: "evt-cultural",
-      title: "Madurai Street Music Evening",
-      category: "Community Concert",
-      location: PRESET_LOCATIONS[1],
-      startDate: toLocalInputValue(inFourDays),
-      endDate: toLocalInputValue(inFourDaysEnd),
-      guestCount: 550,
-      preventiveCost: 22000,
-      potentialLoss: 110000,
-      decisionLeadHours: 18,
-      backupPlan: "Move performers and sound console to adjacent community hall",
-      notes: "Morning folk music stage with uncovered seating.",
-    },
-  ];
-}
-
 export async function fetchEventForecast(
   event: PlannedEvent
 ): Promise<ForecastResult> {
@@ -186,7 +185,7 @@ export async function fetchEventForecast(
     latitude: latitude.toFixed(4),
     longitude: longitude.toFixed(4),
     hourly:
-      "temperature_2m,relative_humidity_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m",
+      "temperature_2m,apparent_temperature,relative_humidity_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_gusts_10m,cape,cloud_cover",
     forecast_days: "16",
     timezone: tz,
   });
@@ -202,11 +201,15 @@ export async function fetchEventForecast(
     hourly?: {
       time: string[];
       temperature_2m: number[];
+      apparent_temperature: number[];
       relative_humidity_2m: number[];
       precipitation_probability: number[];
       precipitation: number[];
       weather_code: number[];
       wind_speed_10m: number[];
+      wind_gusts_10m: number[];
+      cape: number[];
+      cloud_cover: number[];
     };
   };
 
@@ -223,8 +226,12 @@ export async function fetchEventForecast(
       rainProbability: Number(data.hourly!.precipitation_probability?.[idx] ?? 0),
       precipitationMm: Number(data.hourly!.precipitation?.[idx] ?? 0),
       temperatureC: Number(data.hourly!.temperature_2m?.[idx] ?? 0),
+      apparentTemperatureC: Number(data.hourly!.apparent_temperature?.[idx] ?? 0),
       humidityPct: Number(data.hourly!.relative_humidity_2m?.[idx] ?? 0),
       windKmh: Number(data.hourly!.wind_speed_10m?.[idx] ?? 0),
+      windGustKmh: Number(data.hourly!.wind_gusts_10m?.[idx] ?? 0),
+      cape: Number(data.hourly!.cape?.[idx] ?? 0),
+      cloudPct: Number(data.hourly!.cloud_cover?.[idx] ?? 0),
       weatherCode: code,
       conditionEn: decoded.en,
       conditionTa: decoded.ta,

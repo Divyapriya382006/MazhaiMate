@@ -24,6 +24,17 @@ export interface PlannedEvent {
   decisionLeadHours: number; // Hours before startDate for go/no-go cutoff
   backupPlan: string;
   notes: string;
+  fromDateTime?: string;
+  toDateTime?: string;
+  rainTolerance?: "light" | "moderate" | "heavy";
+  costOfMoving?: number;
+  lossIfRainedOut?: number;
+  planBs?: Array<{ name: string; type: "venue" | "time" | "format"; cost: number; leadTimeHours: number }>;
+  commitments?: Array<{ item: string; amount: number; cancelDeadline: string; refundable: boolean }>;
+  contacts?: { organiser?: string; backup?: string };
+  channels?: Array<"push" | "sms" | "email" | "voice">;
+  language?: "en" | "ta";
+  sessions?: Array<{ name: string; from: string; to: string; setupBufferMinutes: number; packUpBufferMinutes: number }>;
 }
 
 export interface HourlyForecastPoint {
@@ -34,6 +45,10 @@ export interface HourlyForecastPoint {
   temperatureC: number;
   humidityPct: number;
   windKmh: number;
+  cloudPct?: number;
+  apparentTemperatureC?: number;
+  windGustKmh?: number;
+  cape?: number;
   weatherCode: number;
   conditionEn: string;
   conditionTa: string;

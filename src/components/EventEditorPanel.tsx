@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { MapPin, Search, Trash2 } from "lucide-react";
 import type { EventLocation, PlannedEvent, RiskAssessment } from "../types";
-import { PRESET_LOCATIONS, searchLocations } from "../utils/weather";
+import { searchLocations } from "../utils/weather";
 import { formatINR } from "../utils/messages";
+import { MAZHAIMATE_CONFIG } from "../config/defaults";
 
 interface EventEditorPanelProps {
   event: PlannedEvent;
@@ -46,7 +47,7 @@ export function EventEditorPanel({
     if (!dropdownOpen) return;
     const trimmed = query.trim();
     if (trimmed.length < 2 || trimmed.toLowerCase() === event.location.name.toLowerCase()) {
-      setResults(PRESET_LOCATIONS);
+      setResults([]);
       setSearchError(null);
       return;
     }
@@ -131,7 +132,7 @@ export function EventEditorPanel({
             type="text"
             value={event.title}
             onChange={(e) => update("title", e.target.value)}
-            placeholder="e.g., Mylapore Courtyard Reception"
+            placeholder="Enter event name"
             className="w-full px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
           />
         </div>
@@ -149,7 +150,7 @@ export function EventEditorPanel({
               type="text"
               value={event.category}
               onChange={(e) => update("category", e.target.value)}
-              placeholder="Wedding, Concert, Fest"
+              placeholder="Club event, workshop, fest"
               className="w-full px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
             />
           </div>
@@ -270,6 +271,46 @@ export function EventEditorPanel({
               className="w-full px-3 py-2 text-sm font-mono tabular-nums text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
             />
           </div>
+        </div>
+
+        <div>
+          <div className="flex items-center justify-between">
+            <span className="block text-xs font-medium text-slate-700">Sessions + buffers</span>
+            <button
+              type="button"
+              onClick={() => update("sessions", [...(event.sessions ?? []), {
+                name: `Session ${(event.sessions?.length ?? 0) + 1}`,
+                from: event.startDate,
+                to: event.endDate,
+                setupBufferMinutes: MAZHAIMATE_CONFIG.sessionSetupBufferMinutes,
+                packUpBufferMinutes: MAZHAIMATE_CONFIG.sessionPackUpBufferMinutes,
+              }])}
+              className="text-xs text-blue-700"
+            >
+              Add session
+            </button>
+          </div>
+          {(event.sessions ?? []).map((session, index) => (
+            <div key={`${session.name}-${index}`} className="grid sm:grid-cols-5 gap-2 mt-2">
+              <input aria-label="Session name" value={session.name} onChange={(e) => {
+                const sessions = [...(event.sessions ?? [])];
+                sessions[index] = { ...session, name: e.target.value };
+                update("sessions", sessions);
+              }} className="px-2 py-2 border rounded text-xs" />
+              <input aria-label="Session from" type="datetime-local" value={session.from} onChange={(e) => {
+                const sessions = [...(event.sessions ?? [])]; sessions[index] = { ...session, from: e.target.value }; update("sessions", sessions);
+              }} className="px-2 py-2 border rounded text-xs" />
+              <input aria-label="Session to" type="datetime-local" value={session.to} onChange={(e) => {
+                const sessions = [...(event.sessions ?? [])]; sessions[index] = { ...session, to: e.target.value }; update("sessions", sessions);
+              }} className="px-2 py-2 border rounded text-xs" />
+              <input aria-label="Setup buffer minutes" type="number" value={session.setupBufferMinutes} onChange={(e) => {
+                const sessions = [...(event.sessions ?? [])]; sessions[index] = { ...session, setupBufferMinutes: Number(e.target.value) || 0 }; update("sessions", sessions);
+              }} className="px-2 py-2 border rounded text-xs" />
+              <input aria-label="Pack-up buffer minutes" type="number" value={session.packUpBufferMinutes} onChange={(e) => {
+                const sessions = [...(event.sessions ?? [])]; sessions[index] = { ...session, packUpBufferMinutes: Number(e.target.value) || 0 }; update("sessions", sessions);
+              }} className="px-2 py-2 border rounded text-xs" />
+            </div>
+          ))}
         </div>
 
         <div>

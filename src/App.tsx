@@ -2,8 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Plus } from "lucide-react";
 import type { ForecastResult, LanguageMode, PlannedEvent } from "./types";
 import {
-  PRESET_LOCATIONS,
-  createDefaultEvents,
   evaluateRisk,
   fetchEventForecast,
   getDecisionCutoffMs,
@@ -18,6 +16,13 @@ import { EventEditorPanel } from "./components/EventEditorPanel";
 import { RiskTimeline } from "./components/RiskTimeline";
 import { MessagesPanel } from "./components/MessagesPanel";
 import { CopilotPanel } from "./components/CopilotPanel";
+import {
+  loadChennaiModel,
+  predictHistoricalProbability,
+  type ChennaiModelArtifact,
+} from "./utils/chennaiModel";
+import { ProductScreens, type ProductScreen } from "./components/ProductScreens";
+import { QuickCheck } from "./components/QuickCheck";
 
 const STORAGE_EVENTS_KEY = "mazhaimate_events_v1";
 const STORAGE_LANG_KEY = "mazhaimate_lang_v1";
@@ -25,13 +30,35 @@ const STORAGE_LANG_KEY = "mazhaimate_lang_v1";
 function loadInitialEvents(): PlannedEvent[] {
   try {
     const raw = window.localStorage.getItem(STORAGE_EVENTS_KEY);
-    if (!raw) return createDefaultEvents();
+    if (!raw) return [];
     const parsed = JSON.parse(raw) as PlannedEvent[];
-    if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    return createDefaultEvents();
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((event) => !["evt-reception", "evt-cultural"].includes(event.id));
   } catch {
-    return createDefaultEvents();
+    return [];
   }
+}
+
+function createBlankEvent(): PlannedEvent {
+  const start = new Date();
+  start.setDate(start.getDate() + 1);
+  start.setHours(16, 0, 0, 0);
+  const end = new Date(start);
+  end.setHours(end.getHours() + 1);
+  return {
+    id: "",
+    title: "",
+    category: "",
+    location: { name: "", latitude: Number.NaN, longitude: Number.NaN, timezone: "" },
+    startDate: toLocalInputValue(start),
+    endDate: toLocalInputValue(end),
+    guestCount: 0,
+    preventiveCost: 0,
+    potentialLoss: 0,
+    decisionLeadHours: 0,
+    backupPlan: "",
+    notes: "",
+  };
 }
 
 function loadInitialLanguage(): LanguageMode {
@@ -46,16 +73,33 @@ function loadInitialLanguage(): LanguageMode {
 
 export default function App() {
   const [events, setEvents] = useState<PlannedEvent[]>(() => loadInitialEvents());
-  const [activeId, setActiveId] = useState<string>(() => loadInitialEvents()[0].id);
+  const [activeId, setActiveId] = useState<string>(() => loadInitialEvents()[0]?.id ?? "");
   const [language, setLanguage] = useState<LanguageMode>(() => loadInitialLanguage());
   const [forecast, setForecast] = useState<ForecastResult | null>(null);
   const [forecastLoading, setForecastLoading] = useState(false);
   const [forecastError, setForecastError] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [chennaiModel, setChennaiModel] = useState<ChennaiModelArtifact | null>(null);
+  const [modelError, setModelError] = useState<string | null>(null);
+  const [screen, setScreen] = useState<ProductScreen>("Quick");
+
+  useEffect(() => {
+    let cancelled = false;
+    loadChennaiModel()
+      .then((model) => {
+        if (!cancelled) setChennaiModel(model);
+      })
+      .catch((error) => {
+        if (!cancelled) setModelError(error instanceof Error ? error.message : "Could not load Chennai model.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const activeEvent = useMemo(() => {
-    return events.find((e) => e.id === activeId) ?? events[0];
+    return events.find((e) => e.id === activeId) ?? events[0] ?? createBlankEvent();
   }, [events, activeId]);
 
   useEffect(() => {
@@ -83,6 +127,11 @@ export default function App() {
   const fetchKey = `${activeEvent.location.latitude}|${activeEvent.location.longitude}|${activeEvent.location.timezone}|${activeEvent.startDate}|${activeEvent.endDate}|${refreshTick}`;
 
   useEffect(() => {
+    if (!activeEvent.location.name || !Number.isFinite(activeEvent.location.latitude) || !Number.isFinite(activeEvent.location.longitude)) {
+      setForecast(null);
+      setForecastLoading(false);
+      return;
+    }
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       setForecastLoading(true);
@@ -112,7 +161,30 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fetchKey]);
 
-  const risk = useMemo(() => evaluateRisk(activeEvent, forecast), [activeEvent, forecast]);
+  const blendedForecast = useMemo(() => {
+    if (!forecast) return null;
+    const blend = (points: typeof forecast.hourly) =>
+      points.map((point, index) => {
+        if (!chennaiModel) return point;
+        const historical = predictHistoricalProbability(chennaiModel, point, points, index);
+        const now = Date.now();
+        const leadHours = Math.max(0, (point.timestamp - now) / 3600_000);
+        const liveWeight = leadHours <= 72 ? 0.65 : leadHours <= 240 ? 0.5 : 0.35;
+        return { ...point, rainProbability: Number((point.rainProbability / 100 * liveWeight + historical * (1 - liveWeight) * 100).toFixed(1)) };
+      });
+
+    const hourly = blend(forecast.hourly);
+    const windowTimestamps = new Set(forecast.windowPoints.map((point) => point.timestamp));
+    const extendedTimestamps = new Set(forecast.extendedPoints.map((point) => point.timestamp));
+    return {
+      ...forecast,
+      hourly,
+      windowPoints: hourly.filter((point) => windowTimestamps.has(point.timestamp)),
+      extendedPoints: hourly.filter((point) => extendedTimestamps.has(point.timestamp)),
+    };
+  }, [forecast, chennaiModel]);
+
+  const risk = useMemo(() => evaluateRisk(activeEvent, blendedForecast), [activeEvent, blendedForecast]);
 
   const cutoffMs = useMemo(() => getDecisionCutoffMs(activeEvent), [activeEvent]);
   const countdown = useMemo(
@@ -124,32 +196,13 @@ export default function App() {
     setEvents((prev) => prev.map((e) => (e.id === next.id ? next : e)));
   }, []);
 
-  const handleCreateEvent = () => {
-    const start = new Date();
-    start.setDate(start.getDate() + 3);
-    start.setHours(16, 30, 0, 0);
-    const end = new Date(start);
-    end.setHours(21, 0, 0, 0);
+  const handleCreateEvent = () => setScreen("Quick");
 
-    const newEvent: PlannedEvent = {
-      id: `evt-${Date.now()}`,
-      title: `Outdoor Event ${events.length + 1}`,
-      category: "Outdoor Gathering",
-      location: PRESET_LOCATIONS[0],
-      startDate: toLocalInputValue(start),
-      endDate: toLocalInputValue(end),
-      guestCount: 200,
-      preventiveCost: 30000,
-      potentialLoss: 120000,
-      decisionLeadHours: 24,
-      backupPlan: "Reserve waterproof canopy or nearby indoor hall",
-      notes: "",
-    };
-
-    setEvents((prev) => [newEvent, ...prev]);
-    setActiveId(newEvent.id);
-    const plannerEl = document.getElementById("planner");
-    plannerEl?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const handleSaveQuickEvent = (draft: PlannedEvent) => {
+    const saved: PlannedEvent = { ...draft, id: `evt-${Date.now()}` };
+    setEvents((previous) => [saved, ...previous]);
+    setActiveId(saved.id);
+    setScreen("Event");
   };
 
   const handleDeleteEvent = () => {
@@ -201,32 +254,29 @@ export default function App() {
             MazhaiMate
           </a>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
-            <a
-              href="#planner"
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
-            >
-              Planner
-            </a>
-            <a
-              href="#timeline"
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
-            >
-              Timeline
-            </a>
-            <a
-              href="#messages"
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
-            >
-              Messages
-            </a>
-            <a
-              href="#copilot"
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
-            >
-              Copilot
-            </a>
+          <nav className="hidden lg:flex items-center gap-1 text-xs font-medium text-slate-600 overflow-x-auto">
+            {(["Quick", "Home", "Event", "Events", "Planner", "Alerts", "Helplines"] as ProductScreen[]).map((item) => (
+              <button
+                key={item}
+                type="button"
+                onClick={() => setScreen(item)}
+                className={`px-2 py-2 rounded-md whitespace-nowrap ${screen === item ? "bg-slate-900 text-white" : "hover:text-slate-900"}`}
+              >
+                {item}
+              </button>
+            ))}
           </nav>
+
+          <select
+            value={screen}
+            onChange={(event) => setScreen(event.target.value as ProductScreen)}
+            className="lg:hidden max-w-28 border border-slate-300 rounded-lg px-2 py-2 text-xs"
+            aria-label="Navigate"
+          >
+            {(["Quick", "Home", "Event", "Events", "Planner", "Alerts", "Helplines"] as ProductScreen[]).map((item) => (
+              <option key={item} value={item}>{item}</option>
+            ))}
+          </select>
 
           <button
             type="button"
@@ -243,6 +293,38 @@ export default function App() {
         id="top"
         className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col gap-6"
       >
+        {screen === "Quick" || (screen === "Event" && events.length === 0) ? (
+          <QuickCheck
+            onOpenEvent={() => setScreen(events.length ? "Event" : "Quick")}
+            onSaveEvent={handleSaveQuickEvent}
+            onOpenFeature={(feature) => {
+              const mapping: Record<string, ProductScreen> = {
+                Timeline: "Event",
+                "Ripple Plan": "Planner",
+                Map: "Planner",
+                Messages: "Event",
+                Alerts: "Alerts",
+                "Live Day": "Event",
+                Receipt: "Events",
+                Planner: "Planner",
+                Copilot: "Event",
+                Helplines: "Helplines",
+              };
+              setScreen(mapping[feature] ?? "Event");
+            }}
+          />
+        ) : screen !== "Event" ? (
+          <ProductScreens
+            screen={screen}
+            events={events}
+            activeEvent={activeEvent}
+            forecast={blendedForecast}
+            onSelectEvent={setActiveId}
+            onOpenEvent={() => setScreen("Event")}
+            onCreateEvent={handleCreateEvent}
+          />
+        ) : (
+          <>
         {/* Workspace Toolbar: Saved events switcher + Language selector */}
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
           <div className="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0">
@@ -291,6 +373,23 @@ export default function App() {
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+          {chennaiModel ? (
+            <span className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800">
+              Dataset-trained · hourly rows {chennaiModel.data.hourlyRows.toLocaleString("en-IN")} · v{chennaiModel.data.hourlyHash}
+            </span>
+          ) : (
+            <span className="px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800">
+              {modelError ?? "Loading trained Chennai model"}
+            </span>
+          )}
+          {chennaiModel && (
+            <span className="px-2.5 py-1 rounded-full bg-white border border-slate-200">
+              Test Brier {chennaiModel.hourly.metrics.brier} · AUC {chennaiModel.hourly.metrics.auc}
+            </span>
+          )}
         </div>
 
         {/* Hero Summary & Dominant Decision Verdict */}
@@ -420,7 +519,7 @@ export default function App() {
           <div className="lg:col-span-7">
             <RiskTimeline
               event={activeEvent}
-              forecast={forecast}
+              forecast={blendedForecast}
               risk={risk}
               loading={forecastLoading}
               error={forecastError}
@@ -443,12 +542,14 @@ export default function App() {
           <div className="xl:col-span-5">
             <CopilotPanel
               event={activeEvent}
-              forecast={forecast}
+              forecast={blendedForecast}
               risk={risk}
               language={language}
             />
           </div>
         </div>
+          </>
+        )}
       </main>
 
       <footer className="border-t border-slate-200 bg-white mt-8">

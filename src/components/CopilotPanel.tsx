@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Send } from "lucide-react";
+import { Mic, Send } from "lucide-react";
 import type {
   CopilotMessage,
   ForecastResult,
@@ -8,6 +8,25 @@ import type {
   RiskAssessment,
 } from "../types";
 import { formatShortDateTime } from "../utils/messages";
+
+interface SpeechRecognitionResultEvent extends Event {
+  results: ArrayLike<ArrayLike<{ transcript: string }>>;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  onresult: ((event: SpeechRecognitionResultEvent) => void) | null;
+  onerror: ((event: Event) => void) | null;
+  start(): void;
+}
+
+declare global {
+  interface Window {
+    SpeechRecognition?: new () => SpeechRecognitionLike;
+    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+  }
+}
 
 interface CopilotPanelProps {
   event: PlannedEvent;
@@ -32,6 +51,28 @@ export function CopilotPanel({
   const [messages, setMessages] = useState<CopilotMessage[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const [speechNote, setSpeechNote] = useState("");
+
+  const startVoiceInput = () => {
+    const SpeechRecognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setSpeechNote("Speech input is not supported by this browser.");
+      return;
+    }
+    const recognition = new SpeechRecognition();
+    recognition.lang = language === "ta" ? "ta-IN" : "en-IN";
+    recognition.continuous = false;
+    recognition.onresult = (event) => {
+      const transcript = event.results[0]?.[0]?.transcript;
+      if (transcript) {
+        setInput((value) => `${value}${value ? " " : ""}${transcript}`);
+        setSpeechNote("Speech recognized. Review before sending.");
+      }
+    };
+    recognition.onerror = () => setSpeechNote("Speech recognition failed; type your plan instead.");
+    setSpeechNote("Listening…");
+    recognition.start();
+  };
 
   const sendQuestion = async (rawQuestion: string) => {
     const question = rawQuestion.trim();
@@ -85,9 +126,18 @@ export function CopilotPanel({
         body: JSON.stringify({ question, language, eventContext }),
       });
 
-      const data = (await response.json()) as { answer?: string; error?: string };
+      const responseText = await response.text();
+      let data: { answer?: string; error?: string };
+      try {
+        data = JSON.parse(responseText) as { answer?: string; error?: string };
+      } catch {
+        const contentType = response.headers.get("content-type") ?? "unknown content type";
+        throw new Error(
+          `Copilot server returned HTTP ${response.status} (${contentType}), not JSON. Start the app server and configure GROQ_API_KEY.`
+        );
+      }
       if (!response.ok || !data.answer) {
-        throw new Error(data.error || "Unable to get an answer right now.");
+        throw new Error(data.error || `Groq request failed (HTTP ${response.status}).`);
       }
 
       setMessages((prev) => [
@@ -204,6 +254,9 @@ export function CopilotPanel({
           placeholder="Ask in English or தமிழ் (e.g., Should we rent a tent?)"
           className="flex-1 px-3.5 py-2.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
         />
+        <button type="button" onClick={startVoiceInput} aria-label="Speak your event plan" className="p-2.5 rounded-lg border border-slate-300">
+          <Mic className="w-4 h-4" />
+        </button>
         <button
           type="submit"
           disabled={loading || !input.trim()}
@@ -213,6 +266,7 @@ export function CopilotPanel({
           Ask
         </button>
       </form>
+      {speechNote && <p className="text-xs text-slate-500">{speechNote} · Speech input may be processed by the browser's speech service.</p>}
     </section>
   );
 }

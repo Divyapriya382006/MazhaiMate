@@ -255,7 +255,7 @@ export default function App() {
           </a>
 
           <nav className="hidden lg:flex items-center gap-1 text-xs font-medium text-slate-600 overflow-x-auto">
-            {(["Quick", "Home", "Event", "Events", "Planner", "Alerts", "Helplines"] as ProductScreen[]).map((item) => (
+            {(["Quick", "Home", "Event", "Events", "Planner", "Weather Insights", "Alerts", "Helplines"] as ProductScreen[]).map((item) => (
               <button
                 key={item}
                 type="button"
@@ -273,7 +273,7 @@ export default function App() {
             className="lg:hidden max-w-28 border border-slate-300 rounded-lg px-2 py-2 text-xs"
             aria-label="Navigate"
           >
-            {(["Quick", "Home", "Event", "Events", "Planner", "Alerts", "Helplines"] as ProductScreen[]).map((item) => (
+            {(["Quick", "Home", "Event", "Events", "Planner", "Weather Insights", "Alerts", "Helplines"] as ProductScreen[]).map((item) => (
               <option key={item} value={item}>{item}</option>
             ))}
           </select>

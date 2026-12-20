@@ -1,7 +1,7 @@
 {
   "source": "Open-Meteo historical reanalysis dataset bundled by MazhaiMate",
-  "trainedAt": "2026-12-20T07:54:27.774Z",
-  "datasetHash": "1f279dde",
+  "trainedAt": "2026-12-20T09:59:13.139Z",
+  "datasetHash": "f48dfaa7",
   "dailyRows": 5813,
   "hourlyRows": 25560,
   "dailyDateRange": [
@@ -376,6 +376,20 @@
     "11-44": 0.86667,
     "9-35": 0.75,
     "12-48": 0.75
+  },
+  "monthWetDayProbability": {
+    "1": 0.15863,
+    "2": 0.05286,
+    "3": 0.05221,
+    "4": 0.09959,
+    "5": 0.1747,
+    "6": 0.37552,
+    "7": 0.54618,
+    "8": 0.60643,
+    "9": 0.63485,
+    "10": 0.6506,
+    "11": 0.60166,
+    "12": 0.37473
   },
   "wetDayFrequency": 0.3616,
   "monsoonShare": 0.53959

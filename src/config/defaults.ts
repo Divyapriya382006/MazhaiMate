@@ -36,6 +36,9 @@ export const MAZHAIMATE_CONFIG = {
   ackLiveMs: 600000,
   alertDedupTtlMs: 300000,
   ntfyTopic: "mazhaimate",
+  weatherInsightsRainThresholdPct: 25,
+  weatherInsightsWetDayThresholdMm: 1,
+  weatherInsightsHistoryYears: 10,
   simulator: {
     clear: { probability: 5, windKmh: 12, apparentTemperatureC: 29 },
     wobble: { probability: 35, windKmh: 22, apparentTemperatureC: 34 },

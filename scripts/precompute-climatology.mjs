@@ -32,9 +32,14 @@ for (const row of hourly) {
 }
 
 const monthWeek = {};
+const monthWetDays = {};
 for (const row of daily) {
   const date = new Date(`${row.date}T12:00:00`);
   if (Number.isNaN(date.getTime())) continue;
+  const monthKey = String(date.getMonth() + 1);
+  monthWetDays[monthKey] ??= { wet: 0, trials: 0 };
+  monthWetDays[monthKey].trials += 1;
+  if (Number(row.rain_sum) >= 1) monthWetDays[monthKey].wet += 1;
   const start = new Date(Date.UTC(date.getFullYear(), 0, 1));
   const week = Math.ceil((((date - start) / 86400000) + start.getUTCDay() + 1) / 7);
   const key = `${date.getMonth() + 1}-${week}`;
@@ -66,6 +71,7 @@ const artifact = {
   hourlyDateRange: [String(hourly[0]?.datetime ?? ""), String(hourly.at(-1)?.datetime ?? "")],
   monthHourWetProbability: smooth(monthHour),
   monthWeekWetProbability: smooth(monthWeek),
+  monthWetDayProbability: smooth(monthWetDays),
   wetDayFrequency: daily.length ? Number((wetDays / daily.length).toFixed(5)) : 0,
   monsoonShare: totalRain ? Number((monsoonRain / totalRain).toFixed(5)) : 0,
 };

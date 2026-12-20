@@ -7,8 +7,9 @@ import { AlertCenter } from "./AlertCenter";
 import { AlertChannels } from "./AlertChannels";
 import { EngineInternals } from "./EngineInternals";
 import { AckEscalation } from "./AckEscalation";
+import { WeatherInsights } from "./WeatherInsights";
 
-export type ProductScreen = "Quick" | "Event" | "Home" | "Events" | "Planner" | "Alerts" | "Helplines";
+export type ProductScreen = "Quick" | "Home" | "Event" | "Events" | "Planner" | "Weather Insights" | "Alerts" | "Helplines";
 
 interface ProductScreensProps {
   screen: ProductScreen;
@@ -102,6 +103,10 @@ export function ProductScreens({ screen, events, activeEvent, forecast, onSelect
     );
   }
 
+  if (screen === "Weather Insights") {
+    return <WeatherInsights />;
+  }
+
   if (screen === "Alerts") {
     return (
       <div className="grid gap-5">
@@ -138,7 +143,7 @@ function GoogleMapFrame({ location }: { location: EventLocation }) {
     });
     fetch(`/api/google/map-config?${params}`)
       .then(async (response) => {
-        const data = await response.json() as { embedUrl?: string; error?: string };
+        const data = await parseApiJson<{ embedUrl?: string; error?: string }>(response, "Google Maps");
         if (!response.ok) throw new Error(data.error ?? "Google Maps configuration unavailable.");
         if (!cancelled) setUrl(data.embedUrl ?? "");
       })
@@ -150,6 +155,16 @@ function GoogleMapFrame({ location }: { location: EventLocation }) {
   if (error) return <p className="text-sm text-amber-800">{error}</p>;
   if (!url) return <p className="text-sm text-slate-500">Loading Google Maps…</p>;
   return <iframe title={`Google map for ${location.name}`} src={url} className="h-72 w-full rounded-lg border-0" loading="lazy" referrerPolicy="no-referrer-when-downgrade" />;
+}
+
+async function parseApiJson<T>(response: Response, service: string): Promise<T> {
+  const text = await response.text();
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    const contentType = response.headers.get("content-type") ?? "unknown content type";
+    throw new Error(`${service} API returned HTTP ${response.status} with ${contentType}, not JSON. Check that the MazhaiMate server API is available.`);
+  }
 }
 
 function SeasonGuide() {
@@ -194,7 +209,7 @@ function NearbyPlaces({ location }: { location: EventLocation }) {
         radius: String(MAZHAIMATE_CONFIG.placesSearchRadiusMeters),
       });
       const response = await fetch(`/api/google/nearby?${params}`);
-      const body = await response.json() as { places?: GooglePlace[]; error?: string };
+      const body = await parseApiJson<{ places?: GooglePlace[]; error?: string }>(response, "Google Places");
       if (!response.ok) throw new Error(body.error ?? `Places search failed (HTTP ${response.status}).`);
       setPlaces(body.places ?? []);
     } catch (caught) {

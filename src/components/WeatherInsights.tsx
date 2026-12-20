@@ -110,7 +110,7 @@ function probabilityLabel(probability: number | null) {
 
 export function WeatherInsights() {
   const today = localDateValue(new Date());
-  const [city, setCity] = useState(MAZHAIMATE_CONFIG.defaultCity);
+  const [city, setCity] = useState<string>(MAZHAIMATE_CONFIG.defaultCity);
   const [month, setMonth] = useState(new Date().getMonth() + 1);
   const [fromDate, setFromDate] = useState(today);
   const [toDate, setToDate] = useState(addDays(today, 6));

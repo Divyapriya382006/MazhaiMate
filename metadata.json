@@ -1,0 +1,6 @@
+{
+  "name": "MazhaiMate",
+  "description": "Outdoor event rain-risk planner with live Open-Meteo timelines, cost-based alert thresholds, decision countdowns, Tamil and English messages, voice briefings, and a weather planning copilot.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
